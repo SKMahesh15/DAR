@@ -12,4 +12,5 @@ temp.py
 # Generated outputs
 output/
 *.mp4
+!results/*.mp4
 temp_frame_processing.png
