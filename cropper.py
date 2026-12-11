@@ -2,7 +2,9 @@ import cv2
 import numpy as np
 import os
 from detect import Detect
-from helper import order_points, map_to_ad, check_inside
+from helper import order_points, map_to_ad, check_inside, show_image
+os.environ["QT_QPA_FONTDIR"] = "/usr/share/fonts/truetype/dejavu"
+os.environ["QT_LOGGING_RULES"] = "*.warning=false"
 
 # ---- LOAD IMAGES ----
 class Cropper:
@@ -53,7 +55,60 @@ class Cropper:
             self.if_found = False
             return self.w_ad, self.h_ad, self.h_base, self.w_base, self.mask_binary, self.if_found
 
-        
+    # ---------------- LIGHTING ----------------
+
+    def get_lighting_stats(self, image, mask):
+        lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
+
+        L = lab[:, :, 0][mask > 0].astype(np.float32)
+        a = lab[:, :, 1][mask > 0].astype(np.float32)
+        b = lab[:, :, 2][mask > 0].astype(np.float32)
+
+        return {
+            "L_mean": float(np.mean(L)),
+            "L_median": float(np.median(L)),
+            "L_std": float(np.std(L)),
+            "L_p10": float(np.percentile(L, 10)),
+            "L_p90": float(np.percentile(L, 90)),
+            "a_mean": float(np.mean(a)),
+            "b_mean": float(np.mean(b)),
+        }
+
+    def ad_color(self, ad_img, env_median):
+        ad_lab = cv2.cvtColor(ad_img, cv2.COLOR_BGR2LAB).astype(np.float32)
+
+        aL = ad_lab[:, :, 0]
+        a_median_l = np.median(aL)
+
+        if a_median_l == 0:
+            return ad_img
+
+        # np.maximum(aL, 1) avoids a divide by zero on pure black pixels
+        scale = env_median / np.maximum(aL, 1)
+
+        scale = np.clip(scale, 0.7, 1.3)
+
+        ad_lab[:, :, 0] = np.clip(aL * scale, 0, 255)
+
+        return cv2.cvtColor(ad_lab.astype(np.uint8), cv2.COLOR_LAB2BGR)
+
+    def light_ad(self):
+        # Billboard mask = the segmentation polygon filled in -> only the billboard, nothing outside it
+        billboard_mask = np.zeros(self.img.shape[:2], dtype=np.uint8)
+        points = np.array(self.pts, dtype=np.int32)
+        cv2.fillPoly(billboard_mask, [points], 255)
+
+        # Too few billboard pixels (tiny / bad mask) -> stats would be noise, keep the ad as is
+        if np.count_nonzero(billboard_mask) < 200:
+            return
+
+        billboard_values = self.get_lighting_stats(self.img, billboard_mask)
+
+        # ad_lit becomes the new self.ad, so everything below warps the lit ad
+        ad_lit = self.ad_color(self.ad, billboard_values['L_median'])
+        self.ad = ad_lit
+
+    # ------------------------------------------
 
     def get_mesh(self, show_img=False):
         x, y, w, h = cv2.boundingRect(self.pts)
@@ -119,6 +174,10 @@ class Cropper:
         return temp_ad
 
     def warp_ad(self):
+        # Lighting has to run BEFORE get_mesh(), because get_mesh() draws green lines on self.img
+        # and those lines would end up inside the ring we measure the lighting from.
+        self.light_ad()
+
         # We call get_mesh here safely inside the method
         self.get_mesh()
         x, y, w, h = cv2.boundingRect(self.pts)
@@ -160,11 +219,14 @@ class Cropper:
                 cv2.fillPoly(mask, [mask_poly], 255)
                 cv2.copyTo(warped_ad, mask=mask, dst=roi) 
                 self.img[y:y+h, x:x+w] = roi
-
+            
+        # show_image(self.img)
         return self.img, warped_ad
 
 if __name__ == "__main__":
-    img_path = os.path.join("bill1.png")
-    ad_path = os.path.join("zomato.jpeg")
+    img_path = os.path.join("/home/skm/Downloads/DAR/test_images", "image.png")
+    ad_path = os.path.join("/home/skm/Downloads/DAR/test_images", "McdAd.png")
     crop = Cropper(img_path, ad_image=ad_path)
+    crop.process_ad()
     crop.warp_ad()
+

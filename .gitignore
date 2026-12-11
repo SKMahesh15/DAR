@@ -9,3 +9,7 @@ points_n.npy
 points.npy
 segmentPoints.npy
 temp.py
+# Generated outputs
+output/
+*.mp4
+temp_frame_processing.png
